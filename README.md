@@ -31,3 +31,8 @@ magpie plugin add github:szz678066-pixel/magpie-plugin-raccoon
 
 ## License
 MIT
+
+## 更新记录
+
+- v1.0.1：补充 GitHub 原生安装闭环验证与自包含脚本打包。
+- v1.0.0：自包含增强首发。
