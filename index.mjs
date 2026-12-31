@@ -3675,9 +3675,13 @@ async function __browserSignInImplV2(timeoutMs = 10 * 60 * 1000, opts = {}) {
       pollTimer.unref?.()
     }
   }
+  if (!__crInfo && !__ffInfo) {
+    logLine("Chrome and fallback browser launch both failed; refusing to hand external URL to default browser/Edge");
+    return { type: "failed", error: "独立 Google Chrome 启动失败，已拒绝回退到默认浏览器（Edge）以防账号串号，请重试登录" };
+  }
   return {
     __cancelV3: () => finish({ type: "failed", error: "已打开新的登录窗口，本次未完成的登录已自动取消" }),
-    url: url.toString(),
+    url: (__crInfo || __ffInfo) ? url.toString() : "",
     instructions: __crInfo
       ? ("已在 Chrome 打开小浣熊登录页（账号独立固定环境 " + __crInfo.profileName + "，出口：" + (__loginExchangeProxyV40 ? "代理端口 " + __crInfo.proxyPort : "直连") + "）。完成短信/扫码或微信授权后会自动回调返回 Magpie，无需手动粘贴链接。若页面报错，超时时会附上页面真实错误码。")
       : __ffInfo
