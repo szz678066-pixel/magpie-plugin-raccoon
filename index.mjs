@@ -4675,7 +4675,26 @@ function __rSrBaseCfg() {
   }
 }
 const __rSrCfg = new Proxy({}, { get(_t, prop) { return __rSrBaseCfg()[prop] } })
-const __rSrSt = globalThis.__raccoonSmartRouterV37 || (globalThis.__raccoonSmartRouterV37 = { sticky: new Map(), inFlight: {}, lastStart: {}, recent: {}, nextAllowedAt: {}, cacheProxies: null, cacheProxiesAt: 0, cachePool: null, cachePoolAt: 0, healthCache: null, healthAt: 0, lastSaveAt: 0 })
+const __raccoonRouterStateVersion = "1.0.4-longout";
+const __rSrSt = (() => {
+  let st = globalThis.__raccoonSmartRouterV37;
+  if (!st) st = globalThis.__raccoonSmartRouterV37 = { sticky: new Map(), inFlight: {}, lastStart: {}, recent: {}, nextAllowedAt: {}, cacheProxies: null, cacheProxiesAt: 0, cachePool: null, cachePoolAt: 0, healthCache: null, healthAt: 0, lastSaveAt: 0 };
+  if (st.__stateVersion !== __raccoonRouterStateVersion) {
+    st.inFlight = {};
+    st.bulkHist = {};
+    st.bulkLastAt = {};
+    st.lastStart = {};
+    st.sticky = st.sticky instanceof Map ? st.sticky : new Map();
+    st.recent = st.recent || {};
+    st.nextAllowedAt = st.nextAllowedAt || {};
+    st.noCreditsUntilV34 = st.noCreditsUntilV34 || {};
+    st.tokenOverrideV41 = st.tokenOverrideV41 || {};
+    st.v3BulkCoolUntil = 0;
+    st.v3BulkRejects = 0;
+    st.__stateVersion = __raccoonRouterStateVersion;
+  }
+  return st;
+})();
 
 function __rSrHome() { return process.env.USERPROFILE || process.env.HOME || "" }
 function __rSrHealthFile() { return (__rSrHome() ? (__rSrHome() + "/.config/magpie") : (__rSrHome() + "/.config/magpie")) + "/raccoon-smart-router-health.json" }
@@ -5034,10 +5053,12 @@ function __rSrCfgV41() {
 function __rSrEstTokensV41(parsedBody) {
   let text = ""
   try { text = JSON.stringify(parsedBody?.messages || []) + (parsedBody?.tools ? JSON.stringify(parsedBody.tools) : "") } catch { text = String(parsedBody?.messages || "") }
+  text = text.replace(/data:[^;\s"']{0,80}?;base64,[A-Za-z0-9+/=]{500,}/g, "data:image/jpeg;base64,<image>")
   const m = text.match(/[\u3000-\u9fff\uff00-\uffef]/g)
   const cjk = m ? m.length : 0
   const nonCjk = text.length - cjk
-  return Math.max(1, Math.ceil(cjk * 1.25 + nonCjk / 3.5))
+  const est = Math.ceil(cjk * 0.9 + nonCjk / 3.5)
+  return Math.min(512000, Math.max(1, est))
 }
 
 function __rSrTokListV41(h, key) {
@@ -5073,19 +5094,22 @@ function __rSrBudgetCheckV41(key, estTok, now, h) {
 function __rSrRecordTokensV41(key, estTok, actualTok) {
   const now = Date.now()
   const h = __rSrReadHealth()
-  const tok = (typeof actualTok === "number" && actualTok > 0) ? actualTok : estTok
+  const rawTok = (typeof actualTok === "number" && actualTok > 0) ? actualTok : estTok
+  const tok = Math.min(200000, Math.max(1, Number(rawTok) || 1))
   __rSrTokListV41(h, key).push([now, tok])
   __rSrTokListV41(h, "__pool__").push([now, tok])
   if (now - (__rSrSt.lastSaveAt || 0) > 2000) __rSrSaveHealthNow(h)
 }
 
 function __rSrReconcileTokensV41(key, estTok, actualTok) {
-  if (typeof actualTok !== "number" || actualTok <= 0 || actualTok === estTok) return
+  if (typeof actualTok !== "number" || actualTok <= 0) return
   const h = __rSrReadHealth()
   const a = __rSrTokListV41(h, key)
   const b = __rSrTokListV41(h, "__pool__")
-  if (a.length) a[a.length - 1] = [a[a.length - 1][0], Math.max(0, a[a.length - 1][1] - estTok + actualTok)]
-  if (b.length) b[b.length - 1] = [b[b.length - 1][0], Math.max(0, b[b.length - 1][1] - estTok + actualTok)]
+  const prevTok = Math.min(200000, Math.max(1, Number(estTok) || 1))
+  const newTok = Math.min(200000, Math.max(1, actualTok))
+  if (a.length) a[a.length - 1] = [a[a.length - 1][0], newTok]
+  if (b.length) b[b.length - 1] = [b[b.length - 1][0], newTok]
   __rSrSaveHealthNow(h)
 }
 
@@ -5208,12 +5232,18 @@ async function __rSrPick(pool, sessKey, excludeKeys = new Set(), cleanModel = ""
       const k = e.key
       // raccoon interactive concurrency unlimited (local patch): normal interactive requests skip local concurrency/gap/hourly/budget throttling; only background bulk jobs stay paced.
       if (!callOpts?.isBulk) return true
-      if ((__rSrSt.inFlight[k] || 0) >= 1) return false // background bulk summary stays concurrency 1
+      // User-facing context_summary compaction: allow in-flight parallel compacts across DIFFERENT conversations,
+      // capped at 2 concurrent per account with 2s min start gap — never starve a conversation's own context window.
+      const __isSummaryJobV104 = callOpts?.isSummary === true
+      const __inFlightCapV104 = __isSummaryJobV104 ? 2 : 1
+      if ((__rSrSt.inFlight[k] || 0) >= __inFlightCapV104) return false
       if (callOpts?.isBulk) {
         const __lastB = Number((__rSrSt.bulkLastAt || {})[k] || 0)
-        if (now - __lastB < (Number(cfg.bulkMinGapMs) || 20000)) return false
+        const __gapMsV104 = __isSummaryJobV104 ? 2000 : (Number(cfg.bulkMinGapMs) || 20000)
+        if (now - __lastB < __gapMsV104) return false
         const __bh = ((__rSrSt.bulkHist || {})[k] || []).filter(x => now - x[0] < 600000)
-        if (__bh.length >= (Number(cfg.bulkMaxCompacts10m) || 6)) return false
+        const __maxCompactsV104 = __isSummaryJobV104 ? 30 : (Number(cfg.bulkMaxCompacts10m) || 6)
+        if (__bh.length >= __maxCompactsV104) return false
       }
       const hrCount = (__rSrSt.recent[k] || []).filter(t => now - t < 3600000).length
       // raccoon antirisk 200109 v3 unified guard (local patch): hourly ceiling can never be disabled by a 0 config value; warm accounts capped at 15/h and >=10s gap.
@@ -5366,6 +5396,8 @@ function __rSrCallerInfoV2(h0, parsedBody) { // raccoon antirisk 200109 v3 unifi
   const isTitleAgent = /title[-_]?generat/.test(agent)
   const __exactLeadV347 = COMPACT_EXACT_START_RE_V345.test(__lastUserFullV347.trimStart().slice(0, COMPACT_LEAD_V347))
   const isSummary = __hostCompactV347 || __exactLeadV347 || looksSummaryShort || looksSummaryTail
+  // Keep official isBulk/callKind="context_summary" reporting to vendor (matches official client profile);
+  // local queue throttling treats context_summary (user compaction) separately in idleEnough/pick.
   const isBulk = isSummary || bulkByCaller || isMemoryAgent || isTitleAgent
   const callKind = isSummary ? "context_summary" : (isMemoryAgent ? "memory_extract" : (isTitleAgent ? "title_generate" : ""))
   return { agent, agentName, isBulk, callKind, isSummary, isMemory: isMemoryAgent }
@@ -5560,7 +5592,7 @@ async function __rSrUpstream(entry, cleanModel, parsedBody, sessKey, callerSig, 
   // Model-specific output limits from official model-profiles.json + per-account catalog output cap.
   const __profileCapV34 = (() => {
     const m = String(cleanModel || "").toLowerCase()
-    if (m === "sn-minimax-m4") return 262144
+    if (m === "sn-minimax-m4") return 240000
     if (m === "sn-sensenova-6-8-flash-lite") return 65536
     return 100000
   })()
@@ -5574,24 +5606,26 @@ async function __rSrUpstream(entry, cleanModel, parsedBody, sessKey, callerSig, 
   })()
   const __capOutV34 = Math.min(__profileCapV34, __catalogOutCapV34 || __profileCapV34)
   const __reqMtRawV34 = Number(parsedBody?.max_tokens ?? parsedBody?.max_completion_tokens)
-  let __mtWantedV34 = (Number.isFinite(__reqMtRawV34) && __reqMtRawV34 > 0) ? Math.min(Math.floor(__reqMtRawV34), __capOutV34) : Math.min(80000, __capOutV34) /* official default XIAOHUANXIONG_MAX_OUTPUT_TOKENS=80000 */
-  const __ctxEstV34 = (() => {
+  const __callerMtV34 = (Number.isFinite(__reqMtRawV34) && __reqMtRawV34 > 0) ? Math.floor(__reqMtRawV34) : 0
+  // Honor caller's requested max_tokens within model ceiling; default (omitted) = 100000 per official model_catalog (never 80000 legacy).
+  const __defaultCapV34 = (String(cleanModel || "").toLowerCase() === "sn-sensenova-6-8-flash-lite") ? 65536 : 100000
+  let __mtWantedV34 = __callerMtV34 > 0 ? Math.min(__callerMtV34, __capOutV34) : Math.min(__defaultCapV34, __capOutV34)
+  // Context-fit guard uses base64-free estimate and never crushes below 32768 (thinking needs room; upstream rejects true overflow cleanly).
+  const __roomMaxV34 = (() => {
     try {
-      const __s = JSON.stringify(parsedBody?.messages || []) + JSON.stringify(parsedBody?.tools || "")
-      const __cjk = (__s.match(/[\u3000-\u9fff]/g) || []).length
-      const __est = Math.ceil(__cjk * 1.3 + (__s.length - __cjk) * 0.32)
       const __ctxW = (() => {
         try {
           const own = __rSrOwnCatalogModelsV34(entry)
-          const m = (own || []).find((x) => x?.id === cleanModel)
+          const m = (own || []).find((x) => x?.id === cleanModel || x?.id === String(cleanModel || '') + '-p')
           if (m && Number(m.context) > 0) return Number(m.context)
         } catch {}
-        return 480000
+        return 512000
       })()
-      return Math.max(2048, __ctxW - __est - 4096)
+      const __left = __ctxW - __rSrEstTokensV41(parsedBody) - 8192
+      return __left >= 32768 ? __left : 32768
     } catch { return __mtWantedV34 }
   })()
-  __mtWantedV34 = Math.min(__mtWantedV34, __ctxEstV34)
+  if (__callerMtV34 > 32768 || __callerMtV34 === 0) __mtWantedV34 = Math.max(32768, Math.min(__mtWantedV34, __roomMaxV34))
 
   // Build STRICT whitelist body (never spread parsedBody: drops temperature, top_p, metadata, reasoning,
   // prompt_cache_key, store, user, service_tier, tool_choice, parallel_tool_calls, stream_options junk, etc.)
@@ -5722,7 +5756,7 @@ async function __rSrUpstream(entry, cleanModel, parsedBody, sessKey, callerSig, 
           __txR = await Promise.race([ /* raccoon antirisk v3.4.8.1 nonstream-30s-and-429-failover (local patch) */
             r.text(),
             new Promise((_, rej) => {
-              __btTimer348 = setTimeout(() => { try { r.body?.cancel("nonstream body timeout").catch(() => {}) } catch {} const __eB348 = new Error("nonstream body read timed out"); __eB348.__nonStreamTimeoutV349 = true; rej(__eB348) }, 30000)
+              __btTimer348 = setTimeout(() => { try { r.body?.cancel("nonstream body timeout").catch(() => {}) } catch {} const __eB348 = new Error("nonstream body read timed out"); __eB348.__nonStreamTimeoutV349 = true; rej(__eB348) }, 300000)
             }),
           ])
         } catch (eB) {
@@ -6149,7 +6183,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
   function __finishOkV34(entry, r, signInState) {
     let released = false
     let __relTimerV343 = null
-    const relOnce = () => { if (!released) { released = true; try { if (__relTimerV343) clearTimeout(__relTimerV343); __relTimerV343 = null } catch {} try { __rSrRelease(entry) } catch {} } } // raccoon antirisk v3.4.3 pool & session isolation seal (local patch) safe idempotent release
+    const relOnce = () => { if (!released) { released = true; try { if (__relTimerV343) clearTimeout(__relTimerV343); __relTimerV343 = null } catch {} try { if (__pingTimerV104) clearInterval(__pingTimerV104); __pingTimerV104 = null } catch {} try { __rSrRelease(entry) } catch {} } } // raccoon antirisk v3.4.3 pool & session isolation seal (local patch) safe idempotent release
     try { __rlUnparkRaccoon(entry) } catch {}
     try {
       const prevOk = (__rSrReadHealth().accounts?.[entry.key]?.totalOk) || 0
@@ -6173,7 +6207,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
       return (async () => {
         let __bt = null
         try {
-          const text = await Promise.race([r.text(), new Promise((_, rej) => { __bt = setTimeout(() => { try { r.body?.cancel("nonstream timeout").catch(() => {}) } catch {} rej(new Error("nonstream body timeout")) }, 30000) })]).finally(() => { if (__bt) clearTimeout(__bt) })
+          const text = await Promise.race([r.text(), new Promise((_, rej) => { __bt = setTimeout(() => { try { r.body?.cancel("nonstream timeout").catch(() => {}) } catch {} rej(new Error("nonstream body timeout")) }, 300000) })]).finally(() => { if (__bt) clearTimeout(__bt) })
           relOnce()
           let outText = text /* raccoon antirisk v3.4.8.1 nonstream-30s-and-429-failover (local patch) */
           if (!r[__v349PreParsedSym]) {
@@ -6197,18 +6231,27 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
         }
       })()
     }
-    __relTimerV343 = setTimeout(() => { relOnce() }, 10 * 60e3); __relTimerV343.unref?.() // raccoon antirisk v3.4.3 pool & session isolation seal (local patch): hard release cap so abandoned streams never leak inFlight forever
+    let __pingTimerV104 = null
+    __relTimerV343 = setTimeout(() => { relOnce() }, 20 * 60e3); __relTimerV343.unref?.() // raccoon antirisk v3.4.3 pool & session isolation seal (local patch): hard release cap so abandoned streams never leak inFlight forever
     const reader = r.body.getReader()
     const dec = new TextDecoder()
     const enc = new TextEncoder()
+    let __streamCtrlV104 = null
+    __pingTimerV104 = setInterval(() => {
+      try {
+        if (!released && __streamCtrlV104) __streamCtrlV104.enqueue(enc.encode(": raccoon-keepalive\n\n"))
+      } catch {}
+    }, 15000)
+    __pingTimerV104.unref?.()
     let buf = ""
     const stream = new ReadableStream({
+      start(c) { __streamCtrlV104 = c },
       async pull(controller) {
         let timer = null
         try {
           const res = await Promise.race([
             reader.read(),
-            new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("raccoon stream idle timeout")), (__isProbeV1 ? 60000 : 300000)) })
+            new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("raccoon stream idle timeout")), (__isProbeV1 ? 60000 : 600000)) })
           ])
           if (timer) clearTimeout(timer)
           if (res.done) {
@@ -6262,7 +6305,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
         const __nowB347 = Date.now()
         const __anyAccNotCooled = pool.some((e) => { const ac = __hB347.accounts?.[e.key] || {}; return !(Number(ac.coolUntil || 0) > __nowB347 || Number(ac.bannedUntil || 0) > __nowB347) })
         if (__anyAccNotCooled) {
-          return jsonResp({ error: { message: "raccoon_local_summary_busy: 本地后台摘要保护间隔排队中，请切换其他模型或稍后重试（账号健康未限流）", type: "raccoon_local_busy", code: "raccoon_local_summary_busy" } }, 503, { "Retry-After": "15", "X-Magpie-Sign-In": "kept", "X-Magpie-No-Rest": "1" })
+          return jsonResp({ error: { message: "本地后台摘要并发排队中（账号未限流，稍后自动重试）", type: "raccoon_local_busy", code: "raccoon_local_busy" } }, 409, { "Retry-After": "10", "X-Magpie-Sign-In": "kept" })
         }
       }
       if (Number(__upAttemptsV343 || 0) === 0 && pool.length > 0) {
@@ -6330,6 +6373,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
     let outerAction = "next" // 'return' when result already assigned below
 
     // Inner loop runs the SAME error classifier for initial request AND every retry (fresh token / renewed / max_completion fallback).
+    try { // raccoon 1.0.4 guaranteed inFlight release on all inner-loop exits
     while (true) {
       if (callerSig?.aborted) { if (heldInFlight) { __rSrRelease(entry); heldInFlight = false } return jsonResp({ error: { message: "request canceled" } }, 499) }
       const remIn = remainMs()
@@ -6525,7 +6569,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
           lastStatus = 429; lastRetryAfter = raOut
           lastBody = JSON.stringify({ error: { message: "frequency code 200108", type: "rate_limit_error", code: 200108, resets_at: resetsAt } })
         } else {
-          const until = Math.max(now + 60e3, raSec > 0 ? now + raSec * 1000 : now + 120e3)
+          const until = raSec > 0 ? Math.min(now + 30 * 60e3, now + raSec * 1000) : now + 20e3
           __rSrNoteHealth(entry.key, { coolUntil: Math.max(Number(prev.coolUntil) || 0, until), lastErr: "HTTP 429 rate limit: account parked until window reset" }, true)
           try { __rlParkRaccoon(entry, until, 429, "HTTP 429 rate limit (auto-parked until reset)") } catch {}
           const resetsAt = Math.ceil(until / 1000)
@@ -6611,8 +6655,10 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
       } catch {}
       return new Response(errText || JSON.stringify({ error: { message: "HTTP " + r.status } }), { status: r.status, headers: { "Content-Type": r.headers.get("content-type") || "application/json" } })
     }
-    // Safety release if loop exited without returning (break from inner loop when outer should continue)
-    if (heldInFlight) { try { __rSrRelease(entry) } catch {} heldInFlight = false }
+    }
+    finally {
+      if (heldInFlight) { try { __rSrRelease(entry) } catch {} heldInFlight = false }
+    }
   }
 
   // raccoon antirisk v3.4.3 pool & session isolation seal (local patch): if every untried account was skipped solely by this model's 200114 cooldown (modelCool), tell host it's model-specific (403) rather than cooling whole account (503)
