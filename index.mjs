@@ -5050,6 +5050,7 @@ function __rSrTokListV41(h, key) {
 }
 
 function __rSrBudgetCheckV41(key, estTok, now, h) {
+  estTok = Math.min(Number(estTok) || 0, 60000) // raccoon bulk budget fix: never let one huge context prompt exceed window budget
   // raccoon antirisk 200109 root fix v2 (local patch): real token budget & slowStart/cascade scaling active
   const c = __rSrCfgV41()
   const acc = (h.accounts && h.accounts[key]) || {}
@@ -5212,7 +5213,7 @@ async function __rSrPick(pool, sessKey, excludeKeys = new Set(), cleanModel = ""
         const __lastB = Number((__rSrSt.bulkLastAt || {})[k] || 0)
         if (now - __lastB < (Number(cfg.bulkMinGapMs) || 20000)) return false
         const __bh = ((__rSrSt.bulkHist || {})[k] || []).filter(x => now - x[0] < 600000)
-        if (__bh.reduce((a, x) => a + (Number(x[1]) || 0), 0) + estTokens > (Number(cfg.bulkMaxTok10m) || 300000)) return false
+        if (__bh.length >= (Number(cfg.bulkMaxCompacts10m) || 6)) return false
       }
       const hrCount = (__rSrSt.recent[k] || []).filter(t => now - t < 3600000).length
       // raccoon antirisk 200109 v3 unified guard (local patch): hourly ceiling can never be disabled by a 0 config value; warm accounts capped at 15/h and >=10s gap.
@@ -6105,7 +6106,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
   const estTokens = __rSrEstTokensV41(parsedBody)
   const reqStart = Date.now()
   const __pLenV1 = JSON.stringify(parsedBody?.messages || []).length, __isProbeV1 = Number(parsedBody?.max_tokens) > 0 && Number(parsedBody?.max_tokens) <= 64 && __pLenV1 <= 600
-  const budgetMs = __isProbeV1 ? 30000 : 180000
+  const budgetMs = __isProbeV1 ? 30000 : (__isBulkV2 ? Math.max(300000, Number(__c41.summaryBudgetMs) || 420000) : 300000)
 
   // Clone pool entries so per-request token updates never mutate shared 20s cache objects across accounts
   const pool = __rSrPool().map((e) => ({ ...e }))
@@ -6252,7 +6253,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
     }
 
     const __tp = Date.now()
-    const __pickWaitV347 = __isBulkV2 ? Math.min(90000, Math.max(3000, rem - 500)) : Math.min(3000, Math.max(200, rem - 500)) /* raccoon antirisk v3.4.7 comprehensive seal (local patch) */
+    const __pickWaitV347 = __isBulkV2 ? Math.min(25000, Math.max(2000, rem - 500)) : Math.min(3000, Math.max(200, rem - 500))
     const entry = await __rSrPick(pool, sessKey, tried, cleanModel, estTokens, __pickWaitV347, __upOptsV2)
     __rV1Trace({ ev: "pick", step, ms: Date.now() - __tp, label: entry ? entry.label : null, model: cleanModel })
     if (!entry) { /* raccoon antirisk v3.4.4 final seal (local patch) */
@@ -6261,7 +6262,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
         const __nowB347 = Date.now()
         const __anyAccNotCooled = pool.some((e) => { const ac = __hB347.accounts?.[e.key] || {}; return !(Number(ac.coolUntil || 0) > __nowB347 || Number(ac.bannedUntil || 0) > __nowB347) })
         if (__anyAccNotCooled) {
-          return jsonResp({ error: { message: "raccoon 后台摘要限速排队超时（账号健康，正在保护间隔/预算），请稍后重试", type: "rate_limit_error", code: "raccoon_bulk_throttled" } }, 429, { "Retry-After": "20", "X-Magpie-Sign-In": "kept" })
+          return jsonResp({ error: { message: "raccoon_local_summary_busy: 本地后台摘要保护间隔排队中，请切换其他模型或稍后重试（账号健康未限流）", type: "raccoon_local_busy", code: "raccoon_local_summary_busy" } }, 503, { "Retry-After": "15", "X-Magpie-Sign-In": "kept", "X-Magpie-No-Rest": "1" })
         }
       }
       if (Number(__upAttemptsV343 || 0) === 0 && pool.length > 0) {
