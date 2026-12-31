@@ -3770,6 +3770,7 @@ function desktopSignIn() {
   }
 }
 
+// raccoon session-role isolation 1.0.5 (local patch)
 // ---- conversation identity --------------------------------------------------
 //
 // Raccoon's own desktop client names every chat request by its conversation and
@@ -3833,8 +3834,8 @@ function firstUserText(body) {
 function sessionFor(headers, body, account) {
   const host = sessionFromHeaders(headers)
   if (host) return host
-  const stamp = conversationStamp(body, account)
-  return stamp ? derivedSessionOf(stamp) : ""
+  // 无真实会话头时每次请求独立会话 ID：上游为全量 messages 无状态接口，随机 ID 不丢上下文但杜绝两个首句相同的会话共用 X-Session-ID 并发串台
+  return derivedSessionOf(`${account || "anon"}\0req\0${crypto.randomUUID()}`)
 }
 
 // derivedSessionOf names a conversation the host gave no session for, in the
@@ -5004,12 +5005,12 @@ function __rSrPool() {
 function __rSrSessionKey(headersObj, parsedBody) {
   const h = headersObj || {}
   const hdr = (n) => { try { return h.get ? h.get(n) : (h[n] || h[n.toLowerCase()] || "") } catch { return "" } }
-  const s = hdr("X-RACCOON-Session-ID") || hdr("x-session-id") || hdr("x-conversation-id")
-  if (s) return String(s)
+  const s = hdr("X-RACCOON-Session-ID") || hdr("x-session-id") || hdr("x-conversation-id") || hdr("x-magpie-session")
+  if (s && !/^magpie-[0-9a-f]{24}$/.test(String(s))) return String(s)
   const msgs = Array.isArray(parsedBody?.messages) ? parsedBody.messages : []
   const firstUser = msgs.find(m => m.role === "user")
   const sys = msgs.find(m => m.role === "system")
-  const seed = __rSrText(firstUser?.content).slice(0, 400) // raccoon antirisk v3.4.3 pool & session isolation seal (local patch) (v38: omit model & volatile system prompt so session stays stable)
+  const seed = (__rSrText(sys?.content).slice(0, 300) + "\u0000" + __rSrText(firstUser?.content).slice(0, 400)) // raccoon antirisk v3.4.3 pool & session isolation seal (local patch) (v38: omit model & volatile system prompt so session stays stable)
   return "conv-" + Math.abs([...seed].reduce((a, c) => ((a << 5) - a + c.charCodeAt(0)) | 0, 0)).toString(36)
 }
 function __rSrText(c) {
@@ -5377,8 +5378,7 @@ function __rSrCallerInfoV2(h0, parsedBody) { // raccoon antirisk 200109 v3 unifi
       const __trimPt = __pt.trimStart()
       for (const a of COMPACT_ASKS_V347) {
         if (!a.opens) {
-          const __idx = __pt.indexOf(a.ask)
-          if (__idx >= 0 && __idx <= COMPACT_LEAD_V347) { __hostCompactV347 = true; break outerAskV347 }
+          if (__trimPt.startsWith(a.ask)) { __hostCompactV347 = true; break outerAskV347 }
         } else if (__trimPt.startsWith(a.opens) && __pt.includes(a.ask)) {
           __hostCompactV347 = true; break outerAskV347
         }
@@ -5632,11 +5632,17 @@ async function __rSrUpstream(entry, cleanModel, parsedBody, sessKey, callerSig, 
   const body = { model: cleanModel }
   const __srcMsgs = Array.isArray(parsedBody?.messages) ? parsedBody.messages : []
   const __cleanMsgsV34 = []
+  let __seenNonSysV35 = false
   for (const m of __srcMsgs) {
     if (!m || typeof m !== "object") continue
-    const role = String(m.role || "user")
-    if (!["system", "user", "assistant", "tool", "developer"].includes(role)) continue
-    const outM = { role: role === "developer" ? "system" : role }
+    let role = String(m.role || "user")
+    if (role === "developer") role = "system"
+    if (!["system", "user", "assistant", "tool"].includes(role)) continue
+    if (role === "system") {
+      if (!__seenNonSysV35) { /* leading system stays system */ }
+      else role = "system_reminder"
+    } else __seenNonSysV35 = true
+    const outM = { role: role === "system_reminder" ? "user" : role }
     if (role === "tool" && m.tool_call_id !== undefined) outM.tool_call_id = String(m.tool_call_id)
     if (m.name !== undefined && (role === "tool" || role === "user")) outM.name = String(m.name)
     let content = m.content
@@ -5667,11 +5673,21 @@ async function __rSrUpstream(entry, cleanModel, parsedBody, sessKey, callerSig, 
         rc = m.reasoning_details.map((d) => (d && typeof d.text === "string" ? d.text : "")).join("")
       }
       if (rc && rc.trim()) outM.reasoning_content = rc
-      if (!outM.tool_calls && !String(typeof outM.content === "string" ? outM.content : "").trim() && !outM.reasoning_content) {
-        outM.content = "（该轮模型未返回可见回复。）"
-      }
+      // 不再注入中文占位句污染对话（空 assistant 保持空字符串）
     } else {
       outM.content = content === undefined || content === null ? "" : content
+    }
+    if (role === "system_reminder") {
+      const __t = typeof outM.content === "string" ? outM.content : (Array.isArray(outM.content) ? outM.content.map((b) => b?.text || "").join("\n") : "")
+      outM.content = "<system-reminder>\n" + __t + "\n</system-reminder>"
+    }
+    // merge adjacent leading system messages into one
+    if (outM.role === "system" && __cleanMsgsV34.length && __cleanMsgsV34[__cleanMsgsV34.length - 1].role === "system") {
+      const prev = __cleanMsgsV34[__cleanMsgsV34.length - 1]
+      const pt = typeof prev.content === "string" ? prev.content : JSON.stringify(prev.content)
+      const ct = typeof outM.content === "string" ? outM.content : JSON.stringify(outM.content)
+      prev.content = pt + "\n\n" + ct
+      continue
     }
     __cleanMsgsV34.push(outM)
   }
