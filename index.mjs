@@ -5207,7 +5207,7 @@ async function __rSrPick(pool, sessKey, excludeKeys = new Set(), cleanModel = ""
     const __warmMsV2 = (Number(cfg.newAccountWarmHours) || 0) * 3600e3
     const healthyAll = healthyAllBase.filter(e => {
       // raccoon antirisk 200109 v3 unified guard (local patch): warm check by JWT iat + firstSeenAt, not firstSeenAt alone.
-      return !__rSrIsWarmAccountV3(e, h, now, Number(cfg.newAccountWarmHours)) || !callOpts?.isBulk
+      return !__rSrIsWarmAccountV3(e, h, now, Number(cfg.newAccountWarmHours)) || !callOpts?.isBulk || !!callOpts?.isSummary
     })
     // raccoon antirisk 200109 v3 unified guard (local patch): never re-pick an account already failed in this request (eliminates 10x retry hammering on a single account).
     const healthy = healthyAll.filter(e => !excludeKeys.has(e.key))
@@ -5233,8 +5233,12 @@ async function __rSrPick(pool, sessKey, excludeKeys = new Set(), cleanModel = ""
       const k = e.key
       // raccoon interactive concurrency unlimited (local patch): normal interactive requests skip local concurrency/gap/hourly/budget throttling; only background bulk jobs stay paced.
       if (!callOpts?.isBulk) return true
-      // User-facing context_summary compaction: allow in-flight parallel compacts across DIFFERENT conversations,
-      // capped at 2 concurrent per account with 2s min start gap — never starve a conversation's own context window.
+      // raccoon compaction rescue 1.0.6: user-facing context compaction is part of the interactive turn,
+      // never gate it behind background bulk 20s-gap / 6-per-10m caps (which caused compaction timeouts & context loss).
+      // Still bound per-account concurrency to a sane ceiling so parallel sessions fan out across pool accounts.
+      if (callOpts?.isSummary === true) {
+        return (__rSrSt.inFlight[k] || 0) < 4
+      }
       const __isSummaryJobV104 = callOpts?.isSummary === true
       const __inFlightCapV104 = __isSummaryJobV104 ? 2 : 1
       if ((__rSrSt.inFlight[k] || 0) >= __inFlightCapV104) return false
@@ -6152,7 +6156,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
   const __callKindV2 = __callerV2.callKind
   const __summaryOnlyV34 = Boolean(__callerV2.isSummary) /* raccoon antirisk v3.4.5 round2 seal (local patch) */
   const __ambientUidLocalV347 = (() => { try { return __rSrJwtSubV38(freshAccess) || '' } catch { return '' } })() /* raccoon antirisk v3.4.7 comprehensive seal (local patch) */
-  const __upOptsV2 = { isBulk: __isBulkV2, callKind: __callKindV2, summary: __summaryOnlyV34, headers: h0, ambientUid: __ambientUidLocalV347 }
+  const __upOptsV2 = { isBulk: __isBulkV2, isSummary: __summaryOnlyV34, callKind: __callKindV2, summary: __summaryOnlyV34, headers: h0, ambientUid: __ambientUidLocalV347 } /* raccoon compaction rescue 1.0.6: isSummary key parity */
   const estTokens = __rSrEstTokensV41(parsedBody)
   const reqStart = Date.now()
   const __pLenV1 = JSON.stringify(parsedBody?.messages || []).length, __isProbeV1 = Number(parsedBody?.max_tokens) > 0 && Number(parsedBody?.max_tokens) <= 64 && __pLenV1 <= 600
@@ -6181,10 +6185,10 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
     const nowG = Date.now()
     __rSrSt.v3BulkCoolUntil = Number(__rSrSt.v3BulkCoolUntil || 0)
     __rSrSt.v3BulkRejects = Number(__rSrSt.v3BulkRejects || 0)
-    if (__isBulkV2 && nowG < __rSrSt.v3BulkCoolUntil) {
+    if (__isBulkV2 && !__summaryOnlyV34 && nowG < __rSrSt.v3BulkCoolUntil) {
       return jsonResp({ error: { message: "raccoon bulk/summary guard cooling after repeated refusals; not sending to account", type: "raccoon_bulk_circuit_open", resets_at: Math.ceil(__rSrSt.v3BulkCoolUntil / 1000) } }, 429, { "Retry-After": String(Math.max(60, Math.ceil((__rSrSt.v3BulkCoolUntil - nowG) / 1000))) })
     }
-    if (__isBulkV2 && pool.length > 0) {
+    if (__isBulkV2 && !__summaryOnlyV34 && pool.length > 0) {
       const nowH = __rSrReadHealth()
       const warmHrsG = Number(__c41.newAccountWarmHours) || 24
       const nonWarm = pool.filter(e => e && !__rSrIsWarmAccountV3(e, nowH, nowG, warmHrsG))
@@ -6205,7 +6209,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
       const prevOk = (__rSrReadHealth().accounts?.[entry.key]?.totalOk) || 0
       __rSrNoteHealth(entry.key, { lastOkAt: Date.now(), lastErr: "", totalOk: prevOk + 1, coolUntil: 0 }, false)
     } catch {}
-    try { if (__isBulkV2) { __rSrSt.v3BulkRejects = 0; __rSrSt.v3BulkCoolUntil = 0 } } catch {}
+    try { if (__isBulkV2 && !__summaryOnlyV34) { __rSrSt.v3BulkRejects = 0; __rSrSt.v3BulkCoolUntil = 0 } } catch {}
     const __rewriteLine = (line) => {
       if (!line.startsWith("data:")) return line
       const dataStr = line.slice(5).trim()
@@ -6312,7 +6316,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
     }
 
     const __tp = Date.now()
-    const __pickWaitV347 = __isBulkV2 ? Math.min(25000, Math.max(2000, rem - 500)) : Math.min(3000, Math.max(200, rem - 500))
+    const __pickWaitV347 = __summaryOnlyV34 ? Math.min(180000, Math.max(20000, rem - 500)) : (__isBulkV2 ? Math.min(60000, Math.max(3000, rem - 500)) : Math.min(15000, Math.max(500, rem - 500))) /* raccoon compaction rescue 1.0.6 */
     const entry = await __rSrPick(pool, sessKey, tried, cleanModel, estTokens, __pickWaitV347, __upOptsV2)
     __rV1Trace({ ev: "pick", step, ms: Date.now() - __tp, label: entry ? entry.label : null, model: cleanModel })
     if (!entry) { /* raccoon antirisk v3.4.4 final seal (local patch) */
@@ -6320,9 +6324,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
         const __hB347 = __rSrReadHealth() || {}
         const __nowB347 = Date.now()
         const __anyAccNotCooled = pool.some((e) => { const ac = __hB347.accounts?.[e.key] || {}; return !(Number(ac.coolUntil || 0) > __nowB347 || Number(ac.bannedUntil || 0) > __nowB347) })
-        if (__anyAccNotCooled) {
-          return jsonResp({ error: { message: "本地后台摘要并发排队中（账号未限流，稍后自动重试）", type: "raccoon_local_busy", code: "raccoon_local_busy" } }, 409, { "Retry-After": "10", "X-Magpie-Sign-In": "kept" })
-        }
+        if (__anyAccNotCooled) { if (__summaryOnlyV34) { /* summary must never be refused locally: fall through to fallback retry loop below */ } else { return jsonResp({ error: { message: "本地后台任务排队中，稍后自动重试", type: "rate_limit_error", code: "local_queue_wait" } }, 429, { "Retry-After": "20", "X-Magpie-Sign-In": "kept" }) } }
       }
       if (Number(__upAttemptsV343 || 0) === 0 && pool.length > 0) {
         try {
@@ -6470,7 +6472,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
         __rSrNoteHealth(entry.key, { coolUntil: until, last109At: now, slowStartUntil: slowUntil, lastErr: codeNum + " risk control", totalFail: (prev.totalFail || 0) + 1 }, true)
         __rSrWriteRootV41(hh => { hh.cascadeUntil = Math.max(Number(hh.cascadeUntil) || 0, now + 2 * 3600e3) })
         try { __rlParkRaccoon(entry, until, codeNum, codeNum + " restriction (parked until reset)") } catch {}
-        try { if (__isBulkV2) { __rSrSt.v3BulkRejects = Number(__rSrSt.v3BulkRejects || 0) + 1; if (__rSrSt.v3BulkRejects >= 2) __rSrSt.v3BulkCoolUntil = Date.now() + 10 * 60e3 } } catch {}
+        try { if (__isBulkV2 && !__summaryOnlyV34) { __rSrSt.v3BulkRejects = Number(__rSrSt.v3BulkRejects || 0) + 1; if (__rSrSt.v3BulkRejects >= 2) __rSrSt.v3BulkCoolUntil = Date.now() + 10 * 60e3 } } catch {}
         const resetsAt = Math.ceil(until / 1000)
         const raSecOut = Math.max(60, resetsAt - Math.floor(now / 1000))
         const b = JSON.stringify({ error: { message: String(errJson?.error?.message || ("商汤小浣熊风控限制 [" + codeNum + "]，已自动暂停保护账号")).slice(0, 240), type: "raccoon_restricted", code: codeNum, resets_at: resetsAt } })
@@ -6579,7 +6581,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
           const until = now + Math.max(60 * 60e3, raSec * 1000)
           __rSrNoteHealth(entry.key, { coolUntil: until, lastErr: "200108 frequency", totalFail: (prev.totalFail || 0) + 1 }, true)
           try { __rlParkRaccoon(entry, until, 200108, "200108 frequency limit (parked until reset)") } catch {}
-          try { if (__isBulkV2) { __rSrSt.v3BulkRejects = Number(__rSrSt.v3BulkRejects || 0) + 1; if (__rSrSt.v3BulkRejects >= 2) __rSrSt.v3BulkCoolUntil = Date.now() + 5 * 60e3 } } catch {}
+          try { if (__isBulkV2 && !__summaryOnlyV34) { __rSrSt.v3BulkRejects = Number(__rSrSt.v3BulkRejects || 0) + 1; if (__rSrSt.v3BulkRejects >= 2) __rSrSt.v3BulkCoolUntil = Date.now() + 5 * 60e3 } } catch {}
           const resetsAt = Math.ceil(until / 1000)
           const raOut = Math.max(60, resetsAt - Math.floor(Date.now() / 1000))
           lastStatus = 429; lastRetryAfter = raOut
@@ -6590,7 +6592,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
           try { __rlParkRaccoon(entry, until, 429, "HTTP 429 rate limit (auto-parked until reset)") } catch {}
           const resetsAt = Math.ceil(until / 1000)
           const raOut = Math.max(5, resetsAt - Math.floor(Date.now() / 1000))
-          try { if (__isBulkV2) { __rSrSt.v3BulkRejects = Number(__rSrSt.v3BulkRejects || 0) + 1; if (__rSrSt.v3BulkRejects >= 2) __rSrSt.v3BulkCoolUntil = Date.now() + 5 * 60e3 } } catch {}
+          try { if (__isBulkV2 && !__summaryOnlyV34) { __rSrSt.v3BulkRejects = Number(__rSrSt.v3BulkRejects || 0) + 1; if (__rSrSt.v3BulkRejects >= 2) __rSrSt.v3BulkCoolUntil = Date.now() + 5 * 60e3 } } catch {}
           // Only failover to another account if pool actually has an untried account; otherwise return consistent 429.
           const hasUntried = String(r.headers.get("x-should-retry") || "").toLowerCase() !== "false" && pool.some((e2) => e2 && e2.key !== entry.key && !tried.has(e2.key)) /* raccoon antirisk v3.4.7 comprehensive seal (local patch) */
           const b = JSON.stringify({ error: { message: String(errJson?.error?.message || errText || "upstream rate limit HTTP 429").slice(0, 240), type: "rate_limit_error", code: code || 429, resets_at: resetsAt } })
