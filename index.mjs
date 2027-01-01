@@ -5019,8 +5019,12 @@ function __rSrText(c) {
   return c == null ? "" : String(c)
 }
 
+function __raccoonModelCoolBody(modelId) {
+  return JSON.stringify({ error: { message: `All credentials for model ${String(modelId || "requested")} cooling down (raccoon local pool rest, kept sign-in)`, type: "rate_limit_error", code: "rate_limit_error", status: 429 } })
+}
 function __rSrHealthy(e, h, now, cleanModel = "") {
   const a = h?.accounts?.[e.key] || {}
+  if ((Number(a.noCreditsUntil) || 0) > now) return false
   if ((Number(a.bannedUntil) || 0) > now || (Number(a.coolUntil) || 0) > now) return false
   if (cleanModel && h?.modelCool) {
     const until = Number(Math.max(Number(h.modelCool[e.key + "::" + cleanModel]) || 0, Number(h.modelCool[e.key + "::" + (cleanModel.endsWith("-p") ? cleanModel.slice(0, -2) : cleanModel + "-p")]) || 0) /* raccoon antirisk v3.4.3 pool & session isolation seal (local patch) */) || 0
@@ -6338,18 +6342,14 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
             const __mc = Math.max(Number(__hP.modelCool?.[e.key + "::" + __bare] || 0), Number(__hP.modelCool?.[e.key + "::" + __alt] || 0))
             const __ac = (__hP.accounts && __hP.accounts[e.key]) || {}
             const __accCool = Number(__ac.coolUntil || 0) > __nowP || Number(__ac.bannedUntil || 0) > __nowP
-            const __creditCool = Number(__rSrSt.noCreditsUntilV34?.[e.key] || 0) > __nowP
+            const __creditCool = Number(__rSrSt.noCreditsUntilV34?.[e.key] || 0) > __nowP || Number(__hP.accounts?.[e.key]?.noCreditsUntil || 0) > __nowP
             const __modCool = __mc > __nowP && !__accCool
             return { modOnly: __modCool && !__creditCool, creditOnly: __creditCool && !__accCool, accCool: __accCool, until: Math.max(__mc, Number(__ac.coolUntil || 0)) }
           })
-          if (__info.every((x) => x.modOnly)) {
-            lastStatus = 403 /* raccoon antirisk v3.4.5 round2 seal (local patch) */
-            lastRetryAfter = 60
-            lastBody = JSON.stringify({ error: { message: "model permission refused (200114) cooling for model " + rawModel, type: "raccoon_model_permission", model: rawModel, code: 200114 } })
-          } else if (__info.every((x) => x.creditOnly || x.modOnly) && __info.some((x) => x.creditOnly)) {
-            lastStatus = 400
-            lastRetryAfter = 60
-            lastBody = JSON.stringify({ error: { message: "Raccoon 积分余额不足（1000007），池内账号均在积分冷却中", type: "insufficient_quota", code: 1000007 } })
+          if (__info.every((x) => x.modOnly || x.creditOnly)) {
+            lastStatus = 429
+            lastRetryAfter = 10
+            lastBody = __raccoonModelCoolBody(rawModel)
           } else if (__info.some((x) => x.accCool)) {
             const __fut = __info.map((x) => x.until).filter((t) => t > __nowP)
             const __nextAt = __fut.length ? Math.min(...__fut) : (__nowP + 300e3)
@@ -6490,8 +6490,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
           const hk = (hh.accounts && hh.accounts[entry.key]) || null
           if (hk && String(hk.lastErr || "").startsWith("200114")) { hk.bannedUntil = 0; hk.coolUntil = 0 }
         })
-        const b = JSON.stringify({ error: { message: "model permission refused (200114) for " + cleanModel, type: "raccoon_model_permission", model: cleanModel, code: 200114, resets_at: Math.ceil(until / 1000) } })
-        return new Response(b, { status: 403, headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "kept", "Retry-After": String(Math.ceil((until - now) / 1000)) } }) /* raccoon antirisk v3.4.5 round2 seal (local patch) */
+        return new Response(__raccoonModelCoolBody(cleanModel), { status: 429, headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "kept", "Retry-After": "10" } })
       }
 
       // 401 auth -> unified pipeline retries (never bare-return sub-response!)
@@ -6567,8 +6566,8 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
       if (code === "1000007" || /\[1000007\]/.test(errText) || textLow.includes("积分余额不足")) {
         try {
           const cr = await creditsAnswer(new Response(errText, { status: 400, headers: { "Content-Type": "application/json" } }), "kept", entry.token)
-          __rSrSt.noCreditsUntilV34[entry.key] = Date.now() + 30 * 60e3
-          __rSrNoteHealth(entry.key, { lastErr: "1000007 insufficient credits (30m local cool)", totalFail: (prev.totalFail || 0) + 1 }, false)
+          const __ncUntil = Date.now() + 30 * 60e3; __rSrSt.noCreditsUntilV34[entry.key] = __ncUntil
+          __rSrNoteHealth(entry.key, { noCreditsUntil: __ncUntil, lastErr: "1000007 insufficient credits (30m local cool)", totalFail: (prev.totalFail || 0) + 1 }, false)
           if (cr) return cr
         } catch {}
         return new Response(JSON.stringify({ error: { message: "Raccoon 积分余额不足（1000007），请充值或更换账号", type: "insufficient_quota", code: 1000007 } }), { status: 400, headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "kept" } })
@@ -6658,8 +6657,8 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
         try {
           const cr = await creditsAnswer(new Response(errText, { status: 400, headers: { "Content-Type": r.headers.get("content-type") || "application/json" } }), "kept", entry.token)
           if (cr) {
-            __rSrSt.noCreditsUntilV34[entry.key] = Date.now() + 30 * 60e3
-            __rSrNoteHealth(entry.key, { lastErr: "1000007 insufficient credits (30m local cool)" }, false)
+            const __ncUntil = Date.now() + 30 * 60e3; __rSrSt.noCreditsUntilV34[entry.key] = __ncUntil
+            __rSrNoteHealth(entry.key, { noCreditsUntil: __ncUntil, lastErr: "1000007 insufficient credits (30m local cool)" }, false)
             return cr
           }
         } catch {}
@@ -6690,9 +6689,9 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
         return __mc > __nowCk && !__aCool
       })
       if (__allModelCooled) {
-        lastStatus = 403 /* raccoon antirisk v3.4.5 round2 seal (local patch) */
-        lastRetryAfter = 60
-        lastBody = JSON.stringify({ error: { message: "model permission refused (200114) cooling for model " + rawModel, type: "raccoon_model_permission", model: rawModel, code: 200114 } })
+        lastStatus = 429
+        lastRetryAfter = 10
+        lastBody = __raccoonModelCoolBody(rawModel)
       }
     }
   } catch {}
