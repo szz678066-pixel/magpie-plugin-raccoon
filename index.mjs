@@ -1653,7 +1653,7 @@ function configModels() {
       m.id,
       {
         name: m.name,
-        limit: { context: (m.context ?? 0) >= 500000 ? 480000 : m.context, output: m.output }, // raccoon context reserve 480k
+        limit: { context: m.context, output: m.output },
         tool_call: true,
         reasoning: !!m.reasoning,
         attachment: !!m.images,
@@ -1676,7 +1676,7 @@ function runtimeModel(provider, m) {
     headers: {},
     options: {},
     cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
-    limit: { context: (m.context ?? 0) >= 500000 ? 480000 : (m.context ?? 0), output: m.output ?? 0 },
+    limit: { context: m.context ?? 0, output: m.output ?? 0 },
     capabilities: {
       temperature: true,
       reasoning: !!m.reasoning,
