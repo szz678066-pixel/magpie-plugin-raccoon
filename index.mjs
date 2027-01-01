@@ -1471,7 +1471,7 @@ function parseCatalog(payload) {
       const images = tags.some((t) => t === "vision" || t === "image" || t === "image-understanding")
       const context = Math.floor(numOf(entry?.context_window ?? entry?.contextWindow ?? entry?.params?.context_window ?? entry?.params?.contextWindow) || 200_000)
       const listedOutput = numOf(entry?.max_tokens ?? entry?.maxTokens ?? entry?.params?.max_tokens ?? entry?.params?.maxTokens)
-      const output = Math.floor(listedOutput || 64_000)
+      const output = id === "sn-minimax-m4" ? 240000 : Math.floor(listedOutput || 64_000)
       const baseRate = numOf(entry?.billing_multiplier)
       const effRate = numOf(entry?.billing_effective_multiplier)
       const rate = effRate ?? baseRate
@@ -1653,7 +1653,7 @@ function configModels() {
       m.id,
       {
         name: m.name,
-        limit: { context: m.context, output: m.output },
+        limit: { context: m.context, output: m.id === "sn-minimax-m4" ? 240000 : m.output },
         tool_call: true,
         reasoning: !!m.reasoning,
         attachment: !!m.images,
@@ -1676,7 +1676,7 @@ function runtimeModel(provider, m) {
     headers: {},
     options: {},
     cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
-    limit: { context: m.context ?? 0, output: m.output ?? 0 },
+    limit: { context: m.context ?? 0, output: m.id === "sn-minimax-m4" ? 240000 : (m.output ?? 0) },
     capabilities: {
       temperature: true,
       reasoning: !!m.reasoning,
