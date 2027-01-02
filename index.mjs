@@ -2475,6 +2475,7 @@ function __camV1FindAccountProxyPort(phone, uid) { // raccoon sticky auto ip all
     if (ph) keys.push(ph)
     if (u) keys.push("pool:" + u.slice(0, 24), u)
     keys.push("default")
+    if (__raccoonAllDirectV5()) return 0
     for (const k of keys) {
       const v = acc[k]
       if (typeof v === "string" && v) {
@@ -2483,11 +2484,13 @@ function __camV1FindAccountProxyPort(phone, uid) { // raccoon sticky auto ip all
       }
     }
   } catch {}
-  return 18301
+  // direct mode: no account is sent through the shared proxy pool
+  return __raccoonAllDirectV5() ? 0 : 18301
 }
 
 function __camV1WriteProfileNet(dir, port) {
-  const pac = 'function FindProxyForURL(url, host) { if (shExpMatch(host, "sta-volc.xiaohuanxiong.com") || dnsDomainIs(host, ".sta-volc.xiaohuanxiong.com") || host === "localhost" || host === "127.0.0.1") return "DIRECT"; return "PROXY 127.0.0.1:' + port + '"; }\n'
+  const target = port ? "PROXY 127.0.0.1:" + port : "DIRECT"
+  const pac = 'function FindProxyForURL(url, host) { if (shExpMatch(host, "sta-volc.xiaohuanxiong.com") || dnsDomainIs(host, ".sta-volc.xiaohuanxiong.com") || host === "localhost" || host === "127.0.0.1") return "DIRECT"; return "' + target + '"; }\n'
   __fsNsV39.writeFileSync(dir + "/raccoon.pac", pac, "utf8")
   const pacFileUrl = "file:///" + (dir + "/raccoon.pac").replace(/\\/g, "/")
   const desired = new Map([
@@ -2610,8 +2613,8 @@ async function __camOpenAccountBrowserV1(auth) {
     entry = { ...(entry || {}), profileDir: dir, phone, uid }
   }
   __fsNsV39.mkdirSync(dir, { recursive: true })
-  const port = Number(__camV1FindAccountProxyPort(phone, uid) || entry?.proxyPort || 18301)
-  entry = { ...entry, proxyUrl: "http://127.0.0.1:" + port, proxyPort: port, phone, uid, updatedAt: Date.now() }
+  const port = Number(__camV1FindAccountProxyPort(phone, uid) || entry?.proxyPort || (__raccoonAllDirectV5() ? 0 : 18301))
+  entry = { ...entry, proxyUrl: port ? "http://127.0.0.1:" + port : "", proxyPort: port, phone, uid, updatedAt: Date.now() }
   if (uid) m.byUid[uid] = entry
   if (phone) m.byPhone[phone] = entry
   try { __fsNsV39.writeFileSync(camMapPath, JSON.stringify(m, null, 2), "utf8") } catch {}
@@ -4991,7 +4994,7 @@ function __rSrPool() {
     }
   } catch {}
   const __cfgDirV39 = process.env.MAGPIE_CONFIG_DIR || (__rSrHome() + "/.config/magpie")
-  const __px = __rSrAutoAssignProxiesV39(out, __cfgDirV39)
+  const __px = __raccoonAllDirectV5() ? {} : __rSrAutoAssignProxiesV39(out, __cfgDirV39)
   __rSrSt.cacheProxies = __px; __rSrSt.cacheProxiesAt = Date.now()
   for (const e of out) {
     const lbl = String(e.label || "")
@@ -5236,7 +5239,9 @@ async function __rSrPick(pool, sessKey, excludeKeys = new Set(), cleanModel = ""
     const idleEnough = (e) => {
       const k = e.key
       // raccoon interactive concurrency unlimited (local patch): normal interactive requests skip local concurrency/gap/hourly/budget throttling; only background bulk jobs stay paced.
-      if (!callOpts?.isBulk) return true
+      // raccoon interactive pacing v1: the minimum gap between two starts on one account is enforced
+      // (nextAllowedAt was written by __rSrAcquire but never read, so minGapMs never applied to chats)
+      if (!callOpts?.isBulk) return now >= (Number(__rSrSt.nextAllowedAt[k]) || 0)
       // raccoon compaction rescue 1.0.6: user-facing context compaction is part of the interactive turn,
       // never gate it behind background bulk 20s-gap / 6-per-10m caps (which caused compaction timeouts & context loss).
       // Still bound per-account concurrency to a sane ceiling so parallel sessions fan out across pool accounts.
@@ -6935,6 +6940,7 @@ __rSrSt.resolveNonChatProxy = __rSrProxyForUrlAndHeaders
 
 // ---- independent Firefox profile launcher for raccoon login v1 (local patch) ----
 function __ffProxyPort() {
+  if (typeof __raccoonAllDirectV5 === "function" && __raccoonAllDirectV5()) return 0
   // raccoon rate-limit park auto-resume & login proxy fix v1 (local patch)
   // Use pool-maintained healthy _可用线路[0] (e.g. 18301), never stale accounts.default (18325 is dead).
   try {
@@ -6945,7 +6951,7 @@ function __ffProxyPort() {
     const cand = [...list, "http://127.0.0.1:18301", "http://127.0.0.1:18300"]
     for (const u of cand) { try { const p = new URL(u).port; if (p && Number(p) !== 18325) return Number(p) } catch {} }
   } catch {}
-  return 18301
+  return __raccoonAllDirectV5() ? 0 : 18301
 }
 function __ffProfilesRoot() {
   const home = process.env.USERPROFILE || process.env.HOME || ""
@@ -6982,7 +6988,7 @@ function __launchRaccoonFirefoxProfile(url) {
   // raccoon camoufox anti-detect login v1 (local patch)
   const __camExe = process.env.RACCOON_USE_CAMOUFOX === "0" ? "" : "D:/Tools/camoufox/browser/camoufox.exe"
   const __useCam = (() => { try { return __camExe && statSync(__camExe).isFile() } catch { return false } })()
-  const __resV40 = __rSrReserveLoginV40()
+  const __resV40 = __raccoonAllDirectV5() ? null : __rSrReserveLoginV40()
   const __portV40 = (__resV40 && __resV40.port) ? __resV40.port : (() => { try { const _j = JSON.parse(readFileSync((process.env.MAGPIE_CONFIG_DIR || (__rSrHome() + '/.config/magpie')) + '/raccoon-proxies.json', 'utf8')); const _f = __rSrPxFirstFreeV40(__rSrPxAutoPoolV40(_j), _j.accounts || {}, __rSrPxUsedPortsV40(_j.accounts || {}, __rSrPxAutoPoolV40(_j), __rSrPxCleanResV40(_j))); return _f ? _f.port : __ffProxyPort() } catch { return __ffProxyPort() } })()
   const exe = __useCam ? __camExe : __firefoxExePath()
   if (!exe) { __rSrReleaseLoginV40({ reservation: __resV40 }); return null }
@@ -6997,7 +7003,7 @@ function __launchRaccoonFirefoxProfile(url) {
     mkdirSync(dir, { recursive: true })
     const lang = __FF_ACCEPT_LANG[Math.floor(Math.random() * __FF_ACCEPT_LANG.length)]
     const sz = __FF_SIZES[seed % __FF_SIZES.length]
-    const pacReturn = "PROXY 127.0.0.1:" + __portV40
+    const pacReturn = __portV40 ? "PROXY 127.0.0.1:" + __portV40 : "DIRECT"
     const pacBody = [
       "function FindProxyForURL(url, host) {",
       "  host = String(host).toLowerCase();",
@@ -7047,7 +7053,7 @@ function __launchRaccoonFirefoxProfile(url) {
       } catch {}
     }).catch(() => {})
     // Always carry a concrete proxy target so login code-exchange goes through the same exit IP
-    const effRes = __resV40 || { resId: "", port: __portV40, proxyUrl: "http://127.0.0.1:" + __portV40, fallbackShared: true }
+    const effRes = __resV40 || { resId: "", port: __portV40, proxyUrl: __portV40 ? "http://127.0.0.1:" + __portV40 : "", fallbackShared: true }
     return { dir, profileName, ua, lang, size: sz, at: Date.now(), engine: __useCam ? "camoufox" : "firefox", reservation: effRes }
   } catch { return null }
 }
@@ -7409,7 +7415,7 @@ function __crPickProxy(opts, phone) {
     } catch {}
   }
   if (process.env.RACCOON_LOGIN_POOL_DEFAULT === "1") { // raccoon login direct-by-default v4 (local patch)
-    try { return "http://127.0.0.1:" + __ffProxyPort() } catch { return "http://127.0.0.1:18301" }
+    if (!__raccoonAllDirectV5()) { try { return "http://127.0.0.1:" + __ffProxyPort() } catch { return "http://127.0.0.1:18301" } }
   }
   return "" // raccoon login direct-by-default v4 (local patch): unbound/new accounts log in via home broadband (best captcha reputation); bindings above still win
 }
@@ -7768,6 +7774,7 @@ async function __p15ProbePortOnce(port, timeoutMs = 1200) { // raccoon audit p0 
 }
 
 function __p15LivePoolUrls(autoPool) {
+  if (typeof __raccoonAllDirectV5 === "function" && __raccoonAllDirectV5()) return []
   const list = (Array.isArray(autoPool) ? autoPool : []).filter(Boolean)
   if (!list.length) return []
   const now = Date.now()
