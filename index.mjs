@@ -4691,8 +4691,8 @@ function __rSrBaseCfg() {
   const num = (k, def) => { if (process.env["RACCOON_" + k]) return Number(process.env["RACCOON_" + k]); if (f[k] !== undefined && f[k] !== null && f[k] !== "") return Number(f[k]); return def }
   return {
     maxPerAccount: num("MAX_PER_ACCOUNT", 2),
-    minGapMs: num("MIN_GAP_MS", 2500),
-    queueTimeoutMs: num("QUEUE_TIMEOUT_MS", 90000),
+    minGapMs: num("MIN_GAP_MS", 800),
+    queueTimeoutMs: num("QUEUE_TIMEOUT_MS", 20000),
     maxFailover: num("MAX_FAILOVER", 2),
     maxHourlyPerAccount: num("MAX_HOURLY_PER_ACCOUNT", 0),
   }
@@ -5797,7 +5797,7 @@ async function __rSrUpstream(entry, cleanModel, parsedBody, sessKey, callerSig, 
           __txR = await Promise.race([ /* raccoon antirisk v3.4.8.1 nonstream-30s-and-429-failover (local patch) */
             r.text(),
             new Promise((_, rej) => {
-              __btTimer348 = setTimeout(() => { try { r.body?.cancel("nonstream body timeout").catch(() => {}) } catch {} const __eB348 = new Error("nonstream body read timed out"); __eB348.__nonStreamTimeoutV349 = true; rej(__eB348) }, 300000)
+              __btTimer348 = setTimeout(() => { try { r.body?.cancel("nonstream body timeout").catch(() => {}) } catch {} const __eB348 = new Error("nonstream body read timed out"); __eB348.__nonStreamTimeoutV349 = true; rej(__eB348) }, 60000)
             }),
           ])
         } catch (eB) {
@@ -6292,7 +6292,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
         try {
           const res = await Promise.race([
             reader.read(),
-            new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("raccoon stream idle timeout")), (__isProbeV1 ? 60000 : 600000)) })
+            new Promise((_, rej) => { timer = setTimeout(() => rej(new Error("raccoon stream idle timeout")), (__isProbeV1 ? 60000 : 120000)) })
           ])
           if (timer) clearTimeout(timer)
           if (res.done) {
@@ -6321,7 +6321,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
   const tried = new Set()
   let lastStatus = 503, lastBody = '{"error":{"message":"no healthy raccoon account","type":"raccoon_no_healthy_account"}}', lastRetryAfter = 60
   __rV1Trace({ ev: "enter", bulk: __isBulkV2, ck: __callKindV2, agent: __callerV2.agent, model: cleanModel, stream: wantStream, mt: parsedBody?.max_tokens })
-  const maxFail = Math.min(6, Math.max(2, pool.length)) /* raccoon antirisk v3.4.8.1 nonstream-30s-and-429-failover (local patch) */
+  const maxFail = Math.min(3, Math.max(1, pool.length)) /* raccoon antirisk v3.4.8.1 nonstream-30s-and-429-failover (local patch) */
   let __upAttemptsV343 = 0 // raccoon antirisk v3.4.3 pool & session isolation seal (local patch)
   __rSrSt.noCreditsUntilV34 = __rSrSt.noCreditsUntilV34 || {}
 
@@ -6427,7 +6427,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
       let r = null
       try {
         __upAttemptsV343 = Number(__upAttemptsV343 || 0) + 1
-        if (__upAttemptsV343 > 10) { __rSrRelease(entry); heldInFlight = false; lastStatus = 503; lastRetryAfter = 10; lastBody = JSON.stringify({ error: { message: "upstream retry budget reached (10 attempts)", type: "upstream_retry_budget" } }); break outerLoopV343 } /* raccoon antirisk v3.4.8.1 nonstream-30s-and-429-failover (local patch) */ // raccoon antirisk v3.4.3 pool & session isolation seal (local patch): hard cap <=4 upstream POSTs per user prompt
+        if (__upAttemptsV343 > 4) { __rSrRelease(entry); heldInFlight = false; lastStatus = 503; lastRetryAfter = 10; lastBody = JSON.stringify({ error: { message: "upstream retry budget reached (4 attempts)", type: "upstream_retry_budget" } }); break outerLoopV343 } /* raccoon antirisk v3.4.8.1 nonstream-30s-and-429-failover (local patch) */ // raccoon antirisk v3.4.3 pool & session isolation seal (local patch): hard cap <=4 upstream POSTs per user prompt
         __rSrNoteBulkStartV2(entry.key, estTokens, __isBulkV2)
         const __coAtt347 = { ...__upOptsV2, forceMaxCompletion: retriedMaxCompFallback } /* raccoon antirisk v3.4.7 comprehensive seal (local patch) */; r = await __rV1CallUp(() => __rSrUpstream(curEntry, cleanModel, parsedBody, sessKey, callerSig, Math.min(__isProbeV1 ? 25000 : 150000, Math.max(5000, remIn)), __coAtt347), entry.label, cleanModel, step, Date.now())
       } catch (e) {
