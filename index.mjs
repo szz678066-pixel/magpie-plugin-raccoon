@@ -5257,25 +5257,18 @@ async function __rSrPick(pool, sessKey, excludeKeys = new Set(), cleanModel = ""
     }
     const idleEnough = (e) => {
       const k = e.key
-      // raccoon interactive concurrency unlimited (local patch): normal interactive requests skip local concurrency/gap/hourly/budget throttling; only background bulk jobs stay paced.
-      // raccoon interactive pacing v1: the minimum gap between two starts on one account is enforced
-      // (nextAllowedAt was written by __rSrAcquire but never read, so minGapMs never applied to chats)
-      if (!callOpts?.isBulk) return now >= (Number(__rSrSt.nextAllowedAt[k]) || 0)
-      // raccoon compaction rescue 1.0.6: user-facing context compaction is part of the interactive turn,
-      // never gate it behind background bulk 20s-gap / 6-per-10m caps (which caused compaction timeouts & context loss).
-      // Still bound per-account concurrency to a sane ceiling so parallel sessions fan out across pool accounts.
-      if (callOpts?.isSummary === true) {
-        return (__rSrSt.inFlight[k] || 0) < 4
-      }
-      const __isSummaryJobV104 = callOpts?.isSummary === true
-      const __inFlightCapV104 = __isSummaryJobV104 ? 2 : 1
-      if ((__rSrSt.inFlight[k] || 0) >= __inFlightCapV104) return false
+      // raccoon interactive pacing v2 (local patch): interactive requests must also respect
+      // per-account concurrency and min-gap spacing to avoid upstream risk control.
+      const __srCfg = __rSrCfg
+      const __cap = Math.max(1, Number(__srCfg.maxPerAccount) || 1)
+      if ((__rSrSt.inFlight[k] || 0) >= __cap) return false
+      if (now < (Number(__rSrSt.nextAllowedAt[k]) || 0)) return false
       if (callOpts?.isBulk) {
         const __lastB = Number((__rSrSt.bulkLastAt || {})[k] || 0)
-        const __gapMsV104 = __isSummaryJobV104 ? 2000 : (Number(cfg.bulkMinGapMs) || 20000)
+        const __gapMsV104 = callOpts?.isSummary === true ? 2000 : (Number(cfg.bulkMinGapMs) || 20000)
         if (now - __lastB < __gapMsV104) return false
         const __bh = ((__rSrSt.bulkHist || {})[k] || []).filter(x => now - x[0] < 600000)
-        const __maxCompactsV104 = __isSummaryJobV104 ? 30 : (Number(cfg.bulkMaxCompacts10m) || 6)
+        const __maxCompactsV104 = Number(__srCfg.bulkMaxCompacts10m) > 0 ? Number(__srCfg.bulkMaxCompacts10m) : 6
         if (__bh.length >= __maxCompactsV104) return false
       }
       const hrCount = (__rSrSt.recent[k] || []).filter(t => now - t < 3600000).length
