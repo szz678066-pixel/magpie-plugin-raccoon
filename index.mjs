@@ -1918,6 +1918,23 @@ function rewriteSseModel(res, requestedModel, signInHeader) {
 
 // ---- Usage, Check-in & Onboarding -------------------------------------------
 
+// raccoon checkin pacing v1: the host's loop puts no gap between accounts and re-asks provisional
+// answers every 30 minutes before noon, so this provider's 4 accounts all hit the vendor at one second.
+// Space consecutive check-in starts of this provider by MIN + random(0..JITTER) ms. Manual card presses
+// (pluginCheckins.raccoon === false) and manual actions are never delayed.
+const __raccoonCkLastStart = globalThis.__raccoonCkPaceLast || (globalThis.__raccoonCkPaceLast = { at: 0 });
+async function __raccoonCheckinPace(isAuto) {
+  try {
+    if (!isAuto || process.env.MAGPIE_NO_CHECKIN_PACING === "1") return;
+    const __paceNum = (v, d) => { if (v === undefined || v === null || String(v).trim() === "") return d; const n = Number(v); return Number.isFinite(n) ? Math.max(0, n) : d; };
+    const MIN = __paceNum(process.env.MAGPIE_CHECKIN_PACE_MIN_MS, 15000);
+    const JIT = __paceNum(process.env.MAGPIE_CHECKIN_PACE_JITTER_MS, 20000);
+    const now = Date.now();
+    const wait = Math.max(0, Number(__raccoonCkLastStart.at || 0) + MIN + Math.floor(Math.random() * (JIT + 1)) - now);
+    if (wait > 0) await new Promise((r) => setTimeout(r, Math.min(wait, 60000)));
+    __raccoonCkLastStart.at = Date.now();
+  } catch {}
+}
 async function apiGetJson(path, token, extraHeaders = {}, method = "GET", proxyUrl = undefined) { // raccoon antirisk v3.4.2 checkin immediate & login ctx seal (local patch) /* raccoon antirisk v3.4.7 comprehensive seal (local patch) */
   const __pxEffV347 = proxyUrl === "__DIRECT__" ? "" : (proxyUrl === undefined ? "" : proxyUrl)
   const __apiInitV347 = {
@@ -4290,6 +4307,8 @@ async checkin(getAuth) { // raccoon antirisk v3.4.2 checkin immediate & login ct
           const st = JSON.parse(__crFs.readFileSync(cfgDir + "/settings.json", "utf8"))
           __autoOn = st?.pluginCheckins?.raccoon === true
         } catch { __autoOn = false }
+        // raccoon checkin pacing v1: only background auto runs wait (never a human pressing the card)
+        await __raccoonCheckinPace(__autoOn)
         let __aCk = auth
         let __rCk = null
         let __expiredHard = false
