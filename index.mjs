@@ -2613,7 +2613,7 @@ async function __camOpenAccountBrowserV1(auth) {
     entry = { ...(entry || {}), profileDir: dir, phone, uid }
   }
   __fsNsV39.mkdirSync(dir, { recursive: true })
-  const port = Number(__camV1FindAccountProxyPort(phone, uid) || entry?.proxyPort || (__raccoonAllDirectV5() ? 0 : 18301))
+  const port = __raccoonAllDirectV5() ? 0 : Number(__camV1FindAccountProxyPort(phone, uid) || entry?.proxyPort || 18301)
   entry = { ...entry, proxyUrl: port ? "http://127.0.0.1:" + port : "", proxyPort: port, phone, uid, updatedAt: Date.now() }
   if (uid) m.byUid[uid] = entry
   if (phone) m.byPhone[phone] = entry
@@ -6989,7 +6989,7 @@ function __launchRaccoonFirefoxProfile(url) {
   const __camExe = process.env.RACCOON_USE_CAMOUFOX === "0" ? "" : "D:/Tools/camoufox/browser/camoufox.exe"
   const __useCam = (() => { try { return __camExe && statSync(__camExe).isFile() } catch { return false } })()
   const __resV40 = __raccoonAllDirectV5() ? null : __rSrReserveLoginV40()
-  const __portV40 = (__resV40 && __resV40.port) ? __resV40.port : (() => { try { const _j = JSON.parse(readFileSync((process.env.MAGPIE_CONFIG_DIR || (__rSrHome() + '/.config/magpie')) + '/raccoon-proxies.json', 'utf8')); const _f = __rSrPxFirstFreeV40(__rSrPxAutoPoolV40(_j), _j.accounts || {}, __rSrPxUsedPortsV40(_j.accounts || {}, __rSrPxAutoPoolV40(_j), __rSrPxCleanResV40(_j))); return _f ? _f.port : __ffProxyPort() } catch { return __ffProxyPort() } })()
+  const __portV40 = __raccoonAllDirectV5() ? 0 : (__resV40 && __resV40.port) ? __resV40.port : (() => { try { const _j = JSON.parse(readFileSync((process.env.MAGPIE_CONFIG_DIR || (__rSrHome() + '/.config/magpie')) + '/raccoon-proxies.json', 'utf8')); const _f = __rSrPxFirstFreeV40(__rSrPxAutoPoolV40(_j), _j.accounts || {}, __rSrPxUsedPortsV40(_j.accounts || {}, __rSrPxAutoPoolV40(_j), __rSrPxCleanResV40(_j))); return _f ? _f.port : __ffProxyPort() } catch { return __ffProxyPort() } })()
   const exe = __useCam ? __camExe : __firefoxExePath()
   if (!exe) { __rSrReleaseLoginV40({ reservation: __resV40 }); return null }
   try {
