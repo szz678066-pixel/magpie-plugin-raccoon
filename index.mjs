@@ -373,15 +373,15 @@ function __rSrMarkCtrlResponseV32(kind, tokenSub, status, bodyText) {
 }
 
 const FALLBACK_MODELS = [
-  { id: "raccoon-8c4485", name: "Raccoon-Work", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
-  { id: "raccoon-19b265", name: "Raccoon-Work-260817-A", context: 1_000_000, output: 100_000, images: false, reasoning: true, rate: 1, free: false },
-  { id: "raccoon-405a1c", name: "Raccoon-Work-260817-B", context: 1_000_000, output: 100_000, images: false, reasoning: false, rate: 1, free: false },
+  { id: "raccoon-8c4485", name: "Raccoon-Work", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
+  { id: "raccoon-19b265", name: "Raccoon-Work-260817-A", context: 512_000, output: 100_000, images: false, reasoning: true, rate: 1, free: false },
+  { id: "raccoon-405a1c", name: "Raccoon-Work-260817-B", context: 512_000, output: 100_000, images: false, reasoning: false, rate: 1, free: false },
   { id: "sn-sensenova-6-8-flash", name: "SenseNova-6.8-Flash", context: 256_000, output: 63_999, images: true, reasoning: true, rate: 0, rateWas: 0.5, free: true },
   { id: "sn-sensenova-6-8-flash-lite", name: "SenseNova-6.8-Flash-Lite", context: 256_000, output: 63_999, images: true, reasoning: true, rate: 0, rateWas: 0.5, free: true },
-  { id: "sn-glm-5-3", name: "GLM-5-3", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 0.75, free: false },
-  { id: "sn-kimi-k3", name: "Kimi-K3", context: 1_000_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
-  { id: "sn-glm-5-3-flash", name: "GLM-5-3-Flash", context: 1_000_000, output: 100_000, images: false, reasoning: true, rate: 0.2, free: false },
-  { id: "sn-deepseek-v4-1-flash", name: "DeepSeek-V4.1-Flash", context: 1_000_000, output: 100_000, images: false, reasoning: true, rate: 0.25, free: false },
+  { id: "sn-glm-5-3", name: "GLM-5-3", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 0.75, free: false },
+  { id: "sn-kimi-k3", name: "Kimi-K3", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
+  { id: "sn-glm-5-3-flash", name: "GLM-5-3-Flash", context: 512_000, output: 100_000, images: false, reasoning: true, rate: 0.2, free: false },
+  { id: "sn-deepseek-v4-1-flash", name: "DeepSeek-V4.1-Flash", context: 512_000, output: 100_000, images: false, reasoning: true, rate: 0.25, free: false },
   { id: "raccoon-chat-ml-5-5", name: "Raccoon Chat (默认)", context: 180_000, output: 80_000, images: false, reasoning: true, rate: 1, free: false },
 ]
 
@@ -4744,6 +4744,42 @@ function __rSrSaveHealthNow(h) {
   } catch {}
 }
 
+// 跨进程共享的「账号下次允许发起时间」：写到 raccoon-smart-router-health.json 的 nextAllowedAt 字段，
+// 让多个插件进程/magpie-bun 实例并发抢同一批账号时共享最小间隔与并发闸（内存 inFlight 只管本进程）。
+function __rSrSharedNextAllowedAt(e) {
+  try {
+    const h = __rSrReadHealth()
+    const k = e.key
+    let t = Number(h.nextAllowedAt?.[k]) || 0
+    const uid = e && e.key ? String(e.key) : ""
+    if (uid && h.nextAllowedAt && typeof h.nextAllowedAt === "object") {
+      for (const k2 of Object.keys(h.nextAllowedAt)) {
+        if (k2.startsWith("pool:") && k2.slice(5) === uid) t = Math.max(t, Number(h.nextAllowedAt[k2]) || 0)
+      }
+    }
+    return t
+  } catch { return 0 }
+}
+function __rSrPersistNextAllowedAt(key, ts, inflightDelta = 0) {
+  try {
+    const h = __rSrReadHealth()
+    const next = Object.assign({}, h.nextAllowedAt || {})
+    next[key] = ts
+    const inflight = Object.assign({}, h.__sharedInFlight || {})
+    const now = Date.now()
+    for (const k of Object.keys(inflight)) {
+      const v = inflight[k]
+      const ts = typeof v === 'object' ? Number(v.ts) || 0 : 0
+      if (!ts || now - ts > 120000) delete inflight[k]
+    }
+    if (inflightDelta !== 0) {
+      const curE = inflight[key]
+      const curC = (curE && typeof curE === 'object' && now - (Number(curE.ts) || 0) <= 120000) ? (Number(curE.c) || 0) : (typeof curE === 'number' ? curE : 0)
+      inflight[key] = { c: Math.max(0, curC + inflightDelta), ts: now }
+    }
+    __rSrSaveHealthNow(Object.assign({}, h, { nextAllowedAt: next, __sharedInFlight: inflight }))
+  } catch {}
+}
 function __rSrNoteHealth(key, patch, flushNow = false) { // raccoon antirisk v3.4 official parity root seal (local patch)
   const cur = __rSrReadHealth()
   const __hc = Object.assign({}, cur, { accounts: Object.assign({}, cur.accounts || {}) })
@@ -5262,7 +5298,13 @@ async function __rSrPick(pool, sessKey, excludeKeys = new Set(), cleanModel = ""
       const __srCfg = __rSrCfg
       const __cap = Math.max(1, Number(__srCfg.maxPerAccount) || 1)
       if ((__rSrSt.inFlight[k] || 0) >= __cap) return false
-      if (now < (Number(__rSrSt.nextAllowedAt[k]) || 0)) return false
+      if (now < Math.max(Number(__rSrSt.nextAllowedAt[k]) || 0, __rSrSharedNextAllowedAt(e))) return false
+      const __siEntry = __rSrReadHealth()?.__sharedInFlight?.[k];
+      const __siRaw = typeof __siEntry === 'object' ? Number(__siEntry.c) || 0 : Number(__siEntry) || 0;
+      const __siTs = typeof __siEntry === 'object' ? Number(__siEntry.ts) || 0 : (now - 1000);
+      const __sharedInf = (now - __siTs > 120000) ? 0 : __siRaw
+      if (__sharedInf >= __cap) return false
+      // 清理其他进程超过 120s 未释放的残留计数（防进程崩溃导致幽灵占用）
       if (callOpts?.isBulk) {
         const __lastB = Number((__rSrSt.bulkLastAt || {})[k] || 0)
         const __gapMsV104 = callOpts?.isSummary === true ? 2000 : (Number(cfg.bulkMinGapMs) || 20000)
@@ -5305,12 +5347,14 @@ function __rSrAcquire(e) {
   __rSrSt.lastStart[k] = now
   const jitter = 0.75 + Math.random() * 0.75
   __rSrSt.nextAllowedAt[k] = now + Math.round(__rSrCfg.minGapMs * jitter)
+  __rSrPersistNextAllowedAt(k, __rSrSt.nextAllowedAt[k], +1)
   __rSrSt.recent[k] = (__rSrSt.recent[k] || []).filter(t => now - t < 3600000)
   __rSrSt.recent[k].push(now)
 }
 function __rSrRelease(e) {
   const k = e.key
   __rSrSt.inFlight[k] = Math.max(0, (__rSrSt.inFlight[k] || 1) - 1)
+  __rSrPersistNextAllowedAt(k, Math.max(Number(__rSrSt.nextAllowedAt[k]) || 0, Date.now() + 800), -1)
 }
 
 function __rSrJwtSubV38(tok) { try { const b = String(tok).split(".")[1].replace(/-/g, "+").replace(/_/g, "/"); const j = JSON.parse(Buffer.from(b, "base64").toString("utf8")); return j.sub || j.uid || "" } catch { return "" } }
@@ -5654,7 +5698,17 @@ async function __rSrUpstream(entry, cleanModel, parsedBody, sessKey, callerSig, 
 
   // Build STRICT whitelist body (never spread parsedBody: drops temperature, top_p, metadata, reasoning,
   // prompt_cache_key, store, user, service_tier, tool_choice, parallel_tool_calls, stream_options junk, etc.)
-  const body = { model: cleanModel }
+  // 按该账号自己的 model_catalog 映射真实模型 id（例如某账号只有 xxx-p，则请求 xxx 映射为 xxx-p 发送；
+  // 旧版直接发 cleanModel 会让无该命名权限的账号回 200114，继而把整个账号的该模型锁死 25 分钟）。
+  let __resolvedModelForUp = cleanModel
+  try {
+    const __own = __rSrOwnCatalogModelsV34(entry)
+    if (__own && __own.length && typeof modelFor === "function") {
+      const __mf = modelFor(cleanModel, __own)
+      if (__mf) __resolvedModelForUp = __mf
+    }
+  } catch {}
+  const body = { model: __resolvedModelForUp }
   const __srcMsgs = Array.isArray(parsedBody?.messages) ? parsedBody.messages : []
   const __cleanMsgsV34 = []
   let __seenNonSysV35 = false
@@ -6321,7 +6375,8 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
   const tried = new Set()
   let lastStatus = 503, lastBody = '{"error":{"message":"no healthy raccoon account","type":"raccoon_no_healthy_account"}}', lastRetryAfter = 60
   __rV1Trace({ ev: "enter", bulk: __isBulkV2, ck: __callKindV2, agent: __callerV2.agent, model: cleanModel, stream: wantStream, mt: parsedBody?.max_tokens })
-  const maxFail = Math.min(3, Math.max(1, pool.length)) /* raccoon antirisk v3.4.8.1 nonstream-30s-and-429-failover (local patch) */
+  const __mfCfg = Number(__rSrCfg.maxFailover)
+  const maxFail = Math.min(Math.max(1, pool.length), Math.max(1, Number.isFinite(__mfCfg) ? __mfCfg + 1 : 2)) // maxFailover=0 不换号（试1个号），1 最多再换1个号
   let __upAttemptsV343 = 0 // raccoon antirisk v3.4.3 pool & session isolation seal (local patch)
   __rSrSt.noCreditsUntilV34 = __rSrSt.noCreditsUntilV34 || {}
 
@@ -6498,14 +6553,22 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
 
       // 200114 model permission refused -> model-only cool, HTTP 403 (never fake 429, never whole-account ban)
       if (code === "200114" || /\[200114\]/.test(errText) || errText.includes("当前请求无权访问模型服务")) {
-        const until = now + (Number(__c41.modelCoolMin) > 0 ? Number(__c41.modelCoolMin) : 25) * 60e3
+        const until = now + Math.min(Number(__c41.modelCoolMin) > 0 ? Number(__c41.modelCoolMin) : 5, 10) * 60e3
         __rSrNoteHealth(entry.key, { lastErr: "200114 model-only cool (" + cleanModel + ")", totalFail: (prev.totalFail || 0) + 1 }, true)
+        const __m114Count = Number(prev.__m114Count || 0) + 1
+        const __m114First = Number(prev.__m114FirstAt || now)
+        // 同一账号 30 分钟内出现 >=2 个模型返回 200114（或累计 3 次 200114）：说明该账号推理服务权限整体被限（非单模型权限），
+        // 升级为整号短冷却（30 分钟），避免后续请求反复把这两个死号拉出来白白试一轮。
+        const __acctWide114 = (now - __m114First < 1800000 && __m114Count >= 2)
+        if (__acctWide114) {
+          __rSrNoteHealth(entry.key, { coolUntil: now + 30 * 60e3, __m114Count: 0, lastErr: "200114 repeated across models -> account inference cooldown 30m", totalFail: (prev.totalFail || 0) + 1 }, true)
+          try { __rlParkRaccoon(entry, now + 30 * 60e3, 200114, "200114 repeated across models (account inference paused 30m)") } catch {}
+        } else {
+          __rSrNoteHealth(entry.key, { __m114Count: __m114Count, __m114FirstAt: __m114First }, false)
+        }
         __rSrWriteRootV41(hh => {
           hh.modelCool = hh.modelCool || {}
           hh.modelCool[entry.key + "::" + cleanModel] = Math.max(Number(hh.modelCool[entry.key + "::" + cleanModel]) || 0, until)
-          const __altMk = entry.key + "::" + (cleanModel.endsWith("-p") ? cleanModel.slice(0, -2) : cleanModel + "-p"); hh.modelCool[__altMk] = Math.max(Number(hh.modelCool[__altMk]) || 0, until) // raccoon antirisk v3.4.3 pool & session isolation seal (local patch)
-          const hk = (hh.accounts && hh.accounts[entry.key]) || null
-          if (hk && String(hk.lastErr || "").startsWith("200114")) { hk.bannedUntil = 0; hk.coolUntil = 0 }
         })
         return new Response(__raccoonModelCoolBody(cleanModel), { status: 429, headers: { "Content-Type": "application/json", "X-Magpie-Sign-In": "kept", "Retry-After": "10" } })
       }
@@ -6594,12 +6657,12 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
       if (r.status === 429 || textLow.includes("user_model_rate_limited")) {
         const raSec = Number(r.headers.get("retry-after") || 0)
         if (code === "200108" || /\[200108\]/.test(errText)) {
-          const until = now + Math.max(60 * 60e3, raSec * 1000)
+          const until = now + (raSec > 0 ? Math.max(20e3, raSec * 1000) : 5 * 60e3) // 尊重上游 Retry-After，不一律停 1 小时误杀池子
           __rSrNoteHealth(entry.key, { coolUntil: until, lastErr: "200108 frequency", totalFail: (prev.totalFail || 0) + 1 }, true)
           try { __rlParkRaccoon(entry, until, 200108, "200108 frequency limit (parked until reset)") } catch {}
           try { if (__isBulkV2 && !__summaryOnlyV34) { __rSrSt.v3BulkRejects = Number(__rSrSt.v3BulkRejects || 0) + 1; if (__rSrSt.v3BulkRejects >= 2) __rSrSt.v3BulkCoolUntil = Date.now() + 5 * 60e3 } } catch {}
           const resetsAt = Math.ceil(until / 1000)
-          const raOut = Math.max(60, resetsAt - Math.floor(Date.now() / 1000))
+          const raOut = raSec > 0 ? Math.max(5, Math.min(120, Math.ceil(raSec))) : 60
           lastStatus = 429; lastRetryAfter = raOut
           lastBody = JSON.stringify({ error: { message: "frequency code 200108", type: "rate_limit_error", code: 200108, resets_at: resetsAt } })
         } else {
@@ -6607,7 +6670,7 @@ async function __rSrChat(parsedBody, input, init, origFetch, getAuth, onAuthSave
           __rSrNoteHealth(entry.key, { coolUntil: Math.max(Number(prev.coolUntil) || 0, until), lastErr: "HTTP 429 rate limit: account parked until window reset" }, true)
           try { __rlParkRaccoon(entry, until, 429, "HTTP 429 rate limit (auto-parked until reset)") } catch {}
           const resetsAt = Math.ceil(until / 1000)
-          const raOut = Math.max(5, resetsAt - Math.floor(Date.now() / 1000))
+          const raOut = raSec > 0 ? Math.max(5, Math.min(120, Math.ceil(raSec))) : 20
           try { if (__isBulkV2 && !__summaryOnlyV34) { __rSrSt.v3BulkRejects = Number(__rSrSt.v3BulkRejects || 0) + 1; if (__rSrSt.v3BulkRejects >= 2) __rSrSt.v3BulkCoolUntil = Date.now() + 5 * 60e3 } } catch {}
           // Only failover to another account if pool actually has an untried account; otherwise return consistent 429.
           const hasUntried = String(r.headers.get("x-should-retry") || "").toLowerCase() !== "false" && pool.some((e2) => e2 && e2.key !== entry.key && !tried.has(e2.key)) /* raccoon antirisk v3.4.7 comprehensive seal (local patch) */

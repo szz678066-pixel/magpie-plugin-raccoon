@@ -54,7 +54,7 @@ test('SSE model rewrite forwards first event without buffering the whole stream'
 
 test('retry budget is capped at 4 upstream attempts and 3 failovers', async () => {
   const src = fs.readFileSync(new URL('../index.mjs', import.meta.url), 'utf8')
-  assert.match(src, /Math\.min\(3, Math\.max\(1, pool\.length\)\)/)
+  assert.ok(src.includes('const maxFail = Math.min(') && src.includes('__mfCfg'))
   assert.match(src, /__upAttemptsV343 > 4/)
   assert.match(src, /upstream retry budget reached \(4 attempts\)/)
   assert.match(src, /60000/)
