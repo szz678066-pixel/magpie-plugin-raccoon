@@ -373,16 +373,15 @@ function __rSrMarkCtrlResponseV32(kind, tokenSub, status, bodyText) {
 }
 
 const FALLBACK_MODELS = [
-  { id: "raccoon-8c4485", name: "Raccoon-Work", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
-  { id: "raccoon-19b265", name: "Raccoon-Work-260817-A", context: 512_000, output: 100_000, images: false, reasoning: true, rate: 1, free: false },
-  { id: "raccoon-405a1c", name: "Raccoon-Work-260817-B", context: 512_000, output: 100_000, images: false, reasoning: false, rate: 1, free: false },
-  { id: "sn-sensenova-6-8-flash", name: "SenseNova-6.8-Flash", context: 256_000, output: 63_999, images: true, reasoning: true, rate: 0, rateWas: 0.5, free: true },
-  { id: "sn-sensenova-6-8-flash-lite", name: "SenseNova-6.8-Flash-Lite", context: 256_000, output: 63_999, images: true, reasoning: true, rate: 0, rateWas: 0.5, free: true },
-  { id: "sn-glm-5-3", name: "GLM-5-3", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 0.75, free: false },
-  { id: "sn-kimi-k3", name: "Kimi-K3", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
+  { id: "sn-sensenova-6-9-flash", name: "SenseNova-6.9-Flash", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 0, free: true },
+  { id: "sn-kimi-k3-2-flash", name: "Kimi-K3.2-Flash", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 0.45, free: false },
+  { id: "sn-kimi-k3-1-pro", name: "Kimi-K3.1-Pro", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
+  { id: "sn-minimax-m4", name: "MiniMax-M4", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 0.75, free: false },
+  { id: "sn-sensenova-6-8-flash-lite", name: "SenseNova-6.8-Flash-Lite", context: 262_144, output: 65_536, images: true, reasoning: true, rate: 0, rateWas: 0.5, free: true },
+  { id: "sn-glm-5-4", name: "GLM-5-4", context: 512_000, output: 100_000, images: true, reasoning: true, rate: 1, free: false },
+  { id: "sn-qwen4-max", name: "Qwen4-Max", context: 512_000, output: 100_000, images: false, reasoning: true, rate: 1, free: false },
   { id: "sn-glm-5-3-flash", name: "GLM-5-3-Flash", context: 512_000, output: 100_000, images: false, reasoning: true, rate: 0.2, free: false },
   { id: "sn-deepseek-v4-1-flash", name: "DeepSeek-V4.1-Flash", context: 512_000, output: 100_000, images: false, reasoning: true, rate: 0.25, free: false },
-  { id: "raccoon-chat-ml-5-5", name: "Raccoon Chat (默认)", context: 180_000, output: 80_000, images: false, reasoning: true, rate: 1, free: false },
 ]
 
 // ---- JWT helpers ------------------------------------------------------------
@@ -1462,6 +1461,8 @@ function parseCatalog(payload) {
   const out = []
   for (const cat of categories) {
     for (const entry of Array.isArray(cat?.models) ? cat.models : []) {
+      // 只上报上游标记为可见(visible !== false)的模型；visible=false 的是内部隐藏模型，不对客户端开放，选中必报未开通
+      if (entry?.visible === false) continue
       const id = String(entry?.name || entry?.model_name || "").trim()
       if (!id || seen.has(id)) continue
       seen.add(id)
@@ -1471,7 +1472,7 @@ function parseCatalog(payload) {
       const images = tags.some((t) => t === "vision" || t === "image" || t === "image-understanding")
       const context = Math.floor(numOf(entry?.context_window ?? entry?.contextWindow ?? entry?.params?.context_window ?? entry?.params?.contextWindow) || 200_000)
       const listedOutput = numOf(entry?.max_tokens ?? entry?.maxTokens ?? entry?.params?.max_tokens ?? entry?.params?.maxTokens)
-      const output = id === "sn-minimax-m4" ? 240000 : Math.floor(listedOutput || 64_000)
+      const output = Math.floor(listedOutput || 64_000)
       const baseRate = numOf(entry?.billing_multiplier)
       const effRate = numOf(entry?.billing_effective_multiplier)
       const rate = effRate ?? baseRate
@@ -1500,9 +1501,7 @@ function parseCatalog(payload) {
       out.push(model)
     }
   }
-  if (!seen.has("raccoon-chat-ml-5-5")) {
-    out.push({ id: "raccoon-chat-ml-5-5", name: "Raccoon Chat (默认)", context: 180_000, output: 80_000, images: false, reasoning: true, rate: 1, free: false })
-  }
+  // 不再硬塞上游目录里不存在的 raccoon-chat-ml-5-5 模型，保证上报模型 ID 与上游目录严格一致
   return out
 }
 
@@ -1653,7 +1652,7 @@ function configModels() {
       m.id,
       {
         name: m.name,
-        limit: { context: m.context, output: m.id === "sn-minimax-m4" ? 240000 : m.output },
+        limit: { context: m.context, output: m.output },
         tool_call: true,
         reasoning: !!m.reasoning,
         attachment: !!m.images,
@@ -1676,7 +1675,7 @@ function runtimeModel(provider, m) {
     headers: {},
     options: {},
     cost: { input: 0, output: 0, cache: { read: 0, write: 0 } },
-    limit: { context: m.context ?? 0, output: m.id === "sn-minimax-m4" ? 240000 : (m.output ?? 0) },
+    limit: { context: m.context ?? 0, output: m.output ?? 0 },
     capabilities: {
       temperature: true,
       reasoning: !!m.reasoning,
@@ -5369,7 +5368,7 @@ function __rSrSessIdV41(entry, sessKey) {
 
 // raccoon fixed max_tokens v1 (local patch)
 function __rSrFixedMaxTokensV1(cleanModel) {
-  const defaults = { "*": 100000, "sn-minimax-m4": 262144, "sn-sensenova-6-8-flash-lite": 65536 } // raccoon antirisk v3.3 final root seal (local patch)
+  const defaults = { "*": 100000, "sn-minimax-m4": 100000, "sn-sensenova-6-8-flash-lite": 65536 }
   try {
     const cfgDir = process.env.MAGPIE_CONFIG_DIR || (__rSrHome() + "/.config/magpie")
     if (!globalThis.__rSrMtCache || Date.now() - globalThis.__rSrMtCacheAt > 5000) {
@@ -5661,7 +5660,6 @@ async function __rSrUpstream(entry, cleanModel, parsedBody, sessKey, callerSig, 
   // Model-specific output limits from official model-profiles.json + per-account catalog output cap.
   const __profileCapV34 = (() => {
     const m = String(cleanModel || "").toLowerCase()
-    if (m === "sn-minimax-m4") return 240000
     if (m === "sn-sensenova-6-8-flash-lite") return 65536
     return 100000
   })()
